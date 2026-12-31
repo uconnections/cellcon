@@ -1,0 +1,9 @@
+[project]
+name = "cellcon-server"
+version = "1.0.0"
+description = "Zero-knowledge E2EE SMS & call log sync server with encrypted chunked cloud backup"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+cellcon-backup = "cellcon_server.cli:main"

@@ -1,0 +1,47 @@
+services:
+  cellcon-server:
+    build: .
+    container_name: cellcon-server
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      CELLCON_HOST: "0.0.0.0"
+      CELLCON_PORT: "8787"
+      CELLCON_DB_PATH: "/data/cellcon.sqlite3"
+      CELLCON_ALLOW_REGISTRATION: "true"
+      # Backup backend: local | s3 | http | disabled
+      CELLCON_BACKUP_BACKEND: "local"
+      CELLCON_BACKUP_LOCAL_DIR: "/backups"
+      CELLCON_BACKUP_INTERVAL_SEC: "300"
+      CELLCON_BACKUP_CHUNK_MAX_RECORDS: "500"
+      CELLCON_BACKUP_CHUNK_MAX_BYTES: "1048576"
+      # Optional: base64-encoded 32-byte key for extra CCBK outer encryption on chunks
+      # Generate with: openssl rand -base64 32
+      # CELLCON_BACKUP_KEY: ""
+      # For S3 / MinIO / Cloudflare R2 / Backblaze B2:
+      # CELLCON_BACKUP_BACKEND: "s3"
+      # CELLCON_S3_ENDPOINT: "https://s3.amazonaws.com"
+      # CELLCON_S3_BUCKET: "my-cellcon-backups"
+      # CELLCON_S3_REGION: "us-east-1"
+      # CELLCON_S3_ACCESS_KEY: "..."
+      # CELLCON_S3_SECRET_KEY: "..."
+    volumes:
+      - ./data:/data
+      - ./backups:/backups
+
+  # Optional self-hosted S3-compatible backup target:
+  # Run with: docker compose --profile minio up -d
+  minio:
+    image: minio/minio:latest
+    container_name: cellcon-minio
+    profiles: ["minio"]
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: "cellcon"
+      MINIO_ROOT_PASSWORD: "change-this-strong-password"
+    volumes:
+      - ./minio-data:/data
