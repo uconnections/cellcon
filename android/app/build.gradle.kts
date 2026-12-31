@@ -19,16 +19,16 @@ fun signingProp(envName: String, propKey: String): String? =
         ?: keystoreProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
 
 android {
-    namespace = "com.cellcon.app"
+    namespace = "com.uconnection.cellcon"
     compileSdk = 35
     buildToolsVersion = "35.0.0"
 
     defaultConfig {
-        applicationId = "com.cellcon.app"
+        applicationId = "com.uconnection.cellcon"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "2.0.1"
+        versionCode = 4
+        versionName = "2.1.0"
 
         buildConfigField("String", "API_BASE_URL", "\"https://cellcon-api.uconnections.workers.dev\"")
 

@@ -52,7 +52,8 @@ wrangler deploy
 
 ## Security Notes
 
-- Permissions requested by v2 APK: `INTERNET`, `ACCESS_NETWORK_STATE`, `READ_CALL_LOG`, `READ_SMS`, `READ_CONTACTS`, `READ_PHONE_STATE`.
-- `android:usesCleartextTraffic="false"` — HTTPS/WSS only.
+- Permissions requested by v2.1 APK: `INTERNET`, `ACCESS_NETWORK_STATE`, `READ_CALL_LOG`, `READ_SMS`, `READ_CONTACTS` (zero exported receivers, zero `READ_PHONE_STATE`, zero `SEND_SMS`, zero `CALL_PHONE`).
+- `network_security_config.xml` enforces HTTPS/WSS only (system CAs only).
+- See [PRIVACY_POLICY.md](PRIVACY_POLICY.md) for full data-handling and deletion details.
 - Passphrase never leaves your device. Because encryption is zero-knowledge, a lost passphrase cannot be reset by the server.
 - Release APKs are built and signed with `uconnectorigins` via GitHub Actions Secrets (`CELLCON_KEYSTORE_B64`, `CELLCON_KEYSTORE_PASSWORD`, `CELLCON_KEY_ALIAS`, `CELLCON_KEY_PASSWORD`) on every `v*` tag push.
