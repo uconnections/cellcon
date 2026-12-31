@@ -24,7 +24,7 @@ class ContactsReader(private val context: Context) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
             PackageManager.PERMISSION_GRANTED
 
-    suspend fun readContactsSince(sinceMs: Long, limit: Int = 500): List<ContactEntity> =
+    suspend fun readContactsSince(sinceMs: Long, limit: Int = 2000): List<ContactEntity> =
         withContext(Dispatchers.IO) {
             if (!hasContactsPermission()) return@withContext emptyList()
             val contacts = mutableListOf<ContactEntity>()

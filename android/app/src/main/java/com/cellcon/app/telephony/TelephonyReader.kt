@@ -29,7 +29,7 @@ class TelephonyReader(private val context: Context) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
             PackageManager.PERMISSION_GRANTED
 
-    suspend fun readSmsSince(sinceMs: Long, limit: Int = 500): List<SmsMessageEntity> =
+    suspend fun readSmsSince(sinceMs: Long, limit: Int = 2000): List<SmsMessageEntity> =
         withContext(Dispatchers.IO) {
             if (!hasSmsPermission()) return@withContext emptyList()
             val results = mutableListOf<SmsMessageEntity>()
@@ -43,8 +43,8 @@ class TelephonyReader(private val context: Context) {
             )
             val selection = "${Telephony.Sms.DATE} > ?"
             val selectionArgs = arrayOf(sinceMs.toString())
-            // Verify limit is applied properly in query (SQLite on Android handles LIMIT inside sortOrder)
-            val sortOrder = "${Telephony.Sms.DATE} ASC LIMIT $limit"
+            // Android 11+ ContentProviders reject SQL LIMIT tokens inside sortOrder.
+            val sortOrder = "${Telephony.Sms.DATE} ASC"
 
             val contactCache = mutableMapOf<String, String?>()
 
@@ -61,7 +61,7 @@ class TelephonyReader(private val context: Context) {
                 val idxType = cursor.getColumnIndexOrThrow(Telephony.Sms.TYPE)
                 val idxRead = cursor.getColumnIndexOrThrow(Telephony.Sms.READ)
 
-                while (cursor.moveToNext()) {
+                while (cursor.moveToNext() && results.size < limit) {
                     val address = cursor.getString(idxAddr).orEmpty().ifBlank { "Unknown" }
                     val body = cursor.getString(idxBody).orEmpty()
                     val date = cursor.getLong(idxDate)
@@ -90,7 +90,7 @@ class TelephonyReader(private val context: Context) {
             results
         }
 
-    suspend fun readCallsSince(sinceMs: Long, limit: Int = 500): List<CallLogEntity> =
+    suspend fun readCallsSince(sinceMs: Long, limit: Int = 2000): List<CallLogEntity> =
         withContext(Dispatchers.IO) {
             if (!hasCallLogPermission()) return@withContext emptyList()
             val results = mutableListOf<CallLogEntity>()
@@ -104,7 +104,8 @@ class TelephonyReader(private val context: Context) {
             )
             val selection = "${CallLog.Calls.DATE} > ?"
             val selectionArgs = arrayOf(sinceMs.toString())
-            val sortOrder = "${CallLog.Calls.DATE} ASC LIMIT $limit"
+            // Android 11+ ContentProviders reject SQL LIMIT tokens inside sortOrder.
+            val sortOrder = "${CallLog.Calls.DATE} ASC"
 
             val contactCache = mutableMapOf<String, String?>()
 
@@ -122,7 +123,7 @@ class TelephonyReader(private val context: Context) {
                 val idxType = cursor.getColumnIndexOrThrow(CallLog.Calls.TYPE)
                 val idxRead = cursor.getColumnIndexOrThrow(CallLog.Calls.IS_READ)
 
-                while (cursor.moveToNext()) {
+                while (cursor.moveToNext() && results.size < limit) {
                     val number = cursor.getString(idxNum).orEmpty().ifBlank { "Private" }
                     val cachedName = cursor.getString(idxName)
                     val date = cursor.getLong(idxDate)
