@@ -105,16 +105,26 @@ fun BackupHomeScreen(
                     )
                 }
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onBackupNow, enabled = !busy) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = onBackupNow,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                    ) {
                         Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Backup Now")
+                        Text("Backup Now", maxLines = 1)
                     }
-                    OutlinedButton(onClick = onOpenDevices) {
+                    OutlinedButton(
+                        onClick = onOpenDevices,
+                        modifier = Modifier.weight(1f),
+                    ) {
                         Icon(Icons.Default.Devices, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Devices")
+                        Text("Devices", maxLines = 1)
                     }
                 }
             }
@@ -165,28 +175,50 @@ fun BackupHomeScreen(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Export & Import", style = MaterialTheme.typography.titleMedium)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("Contacts (.vcf)", style = MaterialTheme.typography.bodyMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(onClick = { onImport(ExportTarget.CONTACTS_VCF) }) { Text("Import") }
-                        OutlinedButton(onClick = { onExport(ExportTarget.CONTACTS_VCF) }) { Text("Export") }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Contacts (.vcf)", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Standard vCard 3.0 file — import into any phone or Contacts app.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { onImport(ExportTarget.CONTACTS_VCF) },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Import VCF", maxLines = 1) }
+                        Button(
+                            onClick = { onExport(ExportTarget.CONTACTS_VCF) },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Export VCF", maxLines = 1) }
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("Calls, SMS & Contacts (.json)", style = MaterialTheme.typography.bodyMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(onClick = { onImport(ExportTarget.ALL_JSON) }) { Text("Import") }
-                        OutlinedButton(onClick = { onExport(ExportTarget.ALL_JSON) }) { Text("Export") }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Full Backup (.json)", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Includes Call Logs, SMS Logs, and Contacts.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { onImport(ExportTarget.ALL_JSON) },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Import JSON", maxLines = 1) }
+                        Button(
+                            onClick = { onExport(ExportTarget.ALL_JSON) },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Export JSON", maxLines = 1) }
                     }
                 }
             }
@@ -213,12 +245,13 @@ private fun StatCard(
             Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.height(4.dp))
             Text(localCount.toString(), style = MaterialTheme.typography.titleLarge)
-            Text(label, style = MaterialTheme.typography.labelMedium)
+            Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
             cloudCount?.let {
                 Text(
                     "Vault: $it",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary,
+                    maxLines = 1,
                 )
             }
         }
