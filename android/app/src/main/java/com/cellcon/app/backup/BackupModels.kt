@@ -1,23 +1,24 @@
 package com.cellcon.app.backup
 
-import com.cellcon.app.data.local.AnnotationEntity
 import com.cellcon.app.data.local.CallLogEntity
+import com.cellcon.app.data.local.ContactEntity
 import com.cellcon.app.data.local.SmsMessageEntity
+import com.cellcon.app.data.remote.ContactPhoneDto
 import kotlinx.serialization.Serializable
 
 data class BackupBundle(
     val sms: List<SmsMessageEntity> = emptyList(),
     val calls: List<CallLogEntity> = emptyList(),
-    val annotations: List<AnnotationEntity> = emptyList(),
+    val contacts: List<ContactEntity> = emptyList(),
 )
 
 @Serializable
 data class JsonBackupDocument(
-    val formatVersion: Int = 1,
+    val formatVersion: Int = 2,
     val exportedAt: Long,
     val sms: List<JsonSmsRecord> = emptyList(),
     val calls: List<JsonCallRecord> = emptyList(),
-    val annotations: List<JsonAnnotationRecord> = emptyList(),
+    val contacts: List<JsonContactRecord> = emptyList(),
 )
 
 @Serializable
@@ -41,12 +42,12 @@ data class JsonCallRecord(
 )
 
 @Serializable
-data class JsonAnnotationRecord(
-    val targetKey: String,
-    val labels: List<String> = emptyList(),
-    val note: String = "",
-    val isUnread: Boolean = false,
-    val followUp: Boolean = false,
-    val pinned: Boolean = false,
+data class JsonContactRecord(
+    val lookupKey: String,
+    val displayName: String,
+    val phones: List<ContactPhoneDto> = emptyList(),
+    val emails: List<String> = emptyList(),
+    val organization: String? = null,
+    val note: String? = null,
     val updatedAt: Long,
 )

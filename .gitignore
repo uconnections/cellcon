@@ -27,6 +27,11 @@ android/.idea/
 captures/
 .cxx/
 
+# Cloudflare / Node
+node_modules/
+.wrangler/
+.dev.vars
+
 # OS / Editor
 .DS_Store
 Thumbs.db

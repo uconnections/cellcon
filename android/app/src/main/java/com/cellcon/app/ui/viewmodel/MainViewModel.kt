@@ -1,83 +1,43 @@
 package com.cellcon.app.ui.viewmodel
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.cellcon.app.CellConApp
 import com.cellcon.app.backup.BackupBundle
-import com.cellcon.app.backup.CsvBackupCodec
 import com.cellcon.app.backup.JsonBackupCodec
-import com.cellcon.app.backup.XmlBackupCodec
-import com.cellcon.app.crypto.E2eeCrypto
-import com.cellcon.app.data.local.AnnotationEntity
+import com.cellcon.app.backup.VcfBackupCodec
 import com.cellcon.app.data.local.CallLogEntity
+import com.cellcon.app.data.local.ContactEntity
 import com.cellcon.app.data.local.DeviceEntity
-import com.cellcon.app.data.local.RemoteCommandEntity
 import com.cellcon.app.data.local.SmsMessageEntity
-import com.cellcon.app.data.remote.BackupChunkDto
-import com.cellcon.app.data.remote.BackupStatusResponse
+import com.cellcon.app.data.remote.VaultStatsResponse
 import com.cellcon.app.data.remote.WsEvent
-import com.cellcon.app.data.repo.PhoneNormalizer
-import com.cellcon.app.notifications.NotificationHelper
 import com.cellcon.app.sync.SyncScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class TimelineFilter(val label: String) {
-    ALL("All"),
-    SMS("SMS"),
-    CALLS("Calls"),
-    UNREAD("Unread"),
-    FOLLOW_UP("Follow-up"),
-}
-
-enum class BackupFormat(val extension: String, val mimeType: String, val label: String) {
-    XML("xml", "text/xml", "XML (SMS Backup & Restore)"),
-    CSV("csv", "text/csv", "CSV"),
-    JSON("json", "application/json", "JSON (with labels/notes)"),
-}
-
-data class ThreadSummary(
-    val normalizedKey: String,
-    val displayAddress: String,
-    val contactName: String?,
-    val lastTimestamp: Long,
-    val previewText: String,
-    val lastIsCall: Boolean,
-    val lastCallType: Int = 0,
-    val lastCallDurationSec: Long = 0,
-    val smsCount: Int,
-    val callCount: Int,
-    val unreadCount: Int,
-    val labels: List<String>,
-    val note: String,
-    val followUp: Boolean,
-    val pinned: Boolean,
-)
-
-sealed interface ThreadEvent {
-    val timestamp: Long
-
-    data class Sms(val item: SmsMessageEntity) : ThreadEvent {
-        override val timestamp: Long get() = item.timestamp
-    }
-
-    data class Call(val item: CallLogEntity) : ThreadEvent {
-        override val timestamp: Long get() = item.timestamp
-    }
+enum class ExportTarget(val extension: String, val defaultFileName: String) {
+    CONTACTS_VCF("vcf", "cellcon_contacts.vcf"),
+    ALL_JSON("json", "cellcon_backup.json"),
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as CellConApp
     private val c = app.container
+
+    private val _permissionsGranted = MutableStateFlow(checkAllReadPermissions())
+    val permissionsGranted: StateFlow<Boolean> = _permissionsGranted.asStateFlow()
 
     private val _isSignedIn = MutableStateFlow(c.vault.isSignedIn)
     val isSignedIn: StateFlow<Boolean> = _isSignedIn.asStateFlow()
@@ -88,58 +48,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _bannerMessage = MutableStateFlow<String?>(null)
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
 
-    private val _searchQuery = MutableStateFlow("")
-    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+    private val _vaultStats = MutableStateFlow<VaultStatsResponse?>(null)
+    val vaultStats: StateFlow<VaultStatsResponse?> = _vaultStats.asStateFlow()
 
-    private val _filter = MutableStateFlow(TimelineFilter.ALL)
-    val filter: StateFlow<TimelineFilter> = _filter.asStateFlow()
-
-    private val _backupStatus = MutableStateFlow<BackupStatusResponse?>(null)
-    val backupStatus: StateFlow<BackupStatusResponse?> = _backupStatus.asStateFlow()
-
-    private val _backupChunks = MutableStateFlow<List<BackupChunkDto>>(emptyList())
-    val backupChunks: StateFlow<List<BackupChunkDto>> = _backupChunks.asStateFlow()
-
-    private val _pendingConfirmCommand = MutableStateFlow<RemoteCommandEntity?>(null)
-    val pendingConfirmCommand: StateFlow<RemoteCommandEntity?> = _pendingConfirmCommand.asStateFlow()
-
-    private val _requireRemoteConfirm = MutableStateFlow(c.vault.requireRemoteConfirmation)
-    val requireRemoteConfirm: StateFlow<Boolean> = _requireRemoteConfirm.asStateFlow()
+    private val _lastBackupAtMs = MutableStateFlow(c.vault.lastBackupAtMs)
+    val lastBackupAtMs: StateFlow<Long> = _lastBackupAtMs.asStateFlow()
 
     val wsConnected: StateFlow<Boolean> = c.webSocket.connected
+    val calls: StateFlow<List<CallLogEntity>> =
+        c.syncRepository.callsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val sms: StateFlow<List<SmsMessageEntity>> =
+        c.syncRepository.smsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val contacts: StateFlow<List<ContactEntity>> =
+        c.syncRepository.contactsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val devices: StateFlow<List<DeviceEntity>> =
         c.syncRepository.devicesFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    val commands: StateFlow<List<RemoteCommandEntity>> =
-        c.syncRepository.commandsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val pendingOutboxCount: StateFlow<Int> =
         c.syncRepository.pendingOutboxCount.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
-    val allSms: StateFlow<List<SmsMessageEntity>> =
-        c.syncRepository.smsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    val allCalls: StateFlow<List<CallLogEntity>> =
-        c.syncRepository.callsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    val allAnnotations: StateFlow<List<AnnotationEntity>> =
-        c.syncRepository.annotationsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-
-    val serverUrl: String get() = c.vault.serverUrl
     val username: String get() = c.vault.username.orEmpty()
     val deviceName: String get() = c.vault.deviceName
-    val currentDeviceId: String get() = c.vault.deviceId.orEmpty()
-
-    val threads: StateFlow<List<ThreadSummary>> = combine(
-        allSms,
-        allCalls,
-        allAnnotations,
-        _searchQuery,
-        _filter,
-    ) { smsList, callList, annList, query, activeFilter ->
-        buildThreadSummaries(smsList, callList, annList, query, activeFilter)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
-        observeWebSocketEvents()
+        observeWebSocket()
         if (c.vault.isSignedIn) {
             onAuthenticated()
+        }
+    }
+
+    fun checkAllReadPermissions(): Boolean {
+        val required = listOf(
+            Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.READ_SMS,
+            Manifest.permission.READ_CONTACTS,
+        )
+        return required.all {
+            ContextCompat.checkSelfPermission(app, it) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    fun refreshPermissionsState() {
+        _permissionsGranted.value = checkAllReadPermissions()
+        if (_permissionsGranted.value && c.vault.isSignedIn) {
+            c.backupMonitor.start()
+            backupNow()
         }
     }
 
@@ -151,377 +103,144 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _bannerMessage.value = msg
     }
 
-    fun setSearchQuery(q: String) {
-        _searchQuery.value = q
-    }
+    // ---- Auth (hardcoded Cloudflare Worker — no URL field!) ----
 
-    fun setFilter(f: TimelineFilter) {
-        _filter.value = f
-    }
-
-    fun setRequireRemoteConfirmation(enabled: Boolean) {
-        c.vault.requireRemoteConfirmation = enabled
-        _requireRemoteConfirm.value = enabled
-    }
-
-    // ---- Auth ----
-
-    fun testServerConnection(url: String) = launchBusy("Server check") {
-        val msg = c.authRepository.testServer(url)
-        _bannerMessage.value = msg
-    }
-
-    fun register(serverUrl: String, user: String, pass: String, devName: String) =
-        launchBusy("Account creation") {
-            c.authRepository.register(serverUrl, user, pass, devName)
+    fun register(username: String, password: String, deviceName: String) =
+        launchBusy("Account setup") {
+            c.authRepository.register(username, password, deviceName)
             _isSignedIn.value = true
-            _bannerMessage.value = "Encrypted account created & paired"
+            _bannerMessage.value = "Private E2EE vault created — backing up now"
             onAuthenticated()
         }
 
-    fun login(serverUrl: String, user: String, pass: String, devName: String) =
+    fun login(username: String, password: String, deviceName: String) =
         launchBusy("Sign in") {
-            c.authRepository.login(serverUrl, user, pass, devName)
+            c.authRepository.login(username, password, deviceName)
             _isSignedIn.value = true
-            _bannerMessage.value = "Signed in — syncing E2EE data"
+            _bannerMessage.value = "Signed in — syncing your encrypted vault"
             onAuthenticated()
         }
 
-    fun logout(clearLocal: Boolean = false) = launchBusy("Sign out") {
+    fun logout(wipeLocal: Boolean = false) = launchBusy("Sign out") {
+        c.backupMonitor.stop()
         c.webSocket.stop()
-        c.authRepository.logout(clearLocalData = clearLocal)
+        c.authRepository.logout(clearLocalData = wipeLocal)
         _isSignedIn.value = false
-        _backupStatus.value = null
-        _backupChunks.value = emptyList()
+        _vaultStats.value = null
+        _lastBackupAtMs.value = 0L
+    }
+
+    fun revokeDevice(deviceId: String) = launchBusy("Revoke device") {
+        c.syncRepository.revokeDevice(deviceId)
+        _bannerMessage.value = "Device access revoked"
     }
 
     private fun onAuthenticated() {
+        c.backupMonitor.start()
         c.webSocket.start()
         SyncScheduler.schedulePeriodic(app)
-        syncNow()
+        backupNow()
     }
 
-    private fun observeWebSocketEvents() {
+    private fun observeWebSocket() {
         viewModelScope.launch {
-            c.webSocket.events.collect { event ->
-                when (event) {
+            c.webSocket.events.collect { ev ->
+                when (ev) {
                     is WsEvent.Connected -> {
-                        if (event.latestSeq > c.vault.lastSyncSeq) {
+                        if (ev.latestSeq > c.vault.lastSyncSeq) {
                             c.webSocket.requestSync(c.vault.lastSyncSeq)
                         }
                     }
                     is WsEvent.SyncItems -> {
-                        c.syncRepository.applyRemoteSyncItems(event.items)
+                        c.syncRepository.applyRemoteSyncItems(ev.items)
+                        refreshVaultStatsSilent()
                     }
-                    is WsEvent.CommandCreated -> {
-                        val entity = c.syncRepository.ingestRemoteCommand(event.command)
-                        if (entity.targetDeviceId == c.vault.deviceId && entity.status == "pending") {
-                            handleIncomingRemoteCommand(entity)
-                        }
-                    }
-                    is WsEvent.CommandUpdated -> {
-                        c.syncRepository.ingestRemoteCommand(event.command)
-                    }
-                    is WsEvent.DevicePresence -> {
-                        runCatching { c.syncRepository.refreshDevices() }
-                    }
+                    is WsEvent.DevicePresence -> runCatching { c.syncRepository.refreshDevices() }
                     is WsEvent.DeviceRevoked -> {
-                        if (event.deviceId == c.vault.deviceId) {
+                        if (ev.deviceId == c.vault.deviceId) {
+                            c.backupMonitor.stop()
                             c.webSocket.stop()
-                            c.vault.clearSession(keepServerUrl = true)
+                            c.vault.clearSession()
                             _isSignedIn.value = false
-                            _bannerMessage.value = "This device session was revoked"
+                            _bannerMessage.value = "This device was revoked"
                         } else {
                             runCatching { c.syncRepository.refreshDevices() }
                         }
                     }
-                    is WsEvent.BackupCompleted -> {
-                        refreshBackupInfo()
-                    }
                 }
             }
         }
     }
 
-    // ---- Sync ----
+    // ---- Real-time batched backup ----
 
-    fun syncNow() = launchBusy("Sync") {
-        if (!c.vault.isSignedIn) return@launchBusy
-        if (c.telephonyReader.hasSmsPermission()) {
-            val sms = c.telephonyReader.readSmsSince(c.vault.lastSmsReadMs)
-            if (sms.isNotEmpty()) {
-                c.syncRepository.ingestSmsBatch(sms, enqueueSync = true)
-                c.vault.lastSmsReadMs = sms.maxOf { it.timestamp }
-            }
-        }
-        if (c.telephonyReader.hasCallLogPermission()) {
-            val calls = c.telephonyReader.readCallsSince(c.vault.lastCallReadMs)
-            if (calls.isNotEmpty()) {
-                c.syncRepository.ingestCallBatch(calls, enqueueSync = true)
-                c.vault.lastCallReadMs = calls.maxOf { it.timestamp }
-            }
-        }
-        val pushed = c.syncRepository.flushOutbox()
-        val pulled = c.syncRepository.pullDeltas()
-        c.syncRepository.refreshDevices()
-        c.syncRepository.refreshCommands()
-        refreshBackupInfoSilent()
-        _bannerMessage.value = "Synced (↑$pushed ↓$pulled)"
-    }
-
-    // ---- Threads, Annotations & Messaging ----
-
-    fun eventsForThread(normalizedKey: String): List<ThreadEvent> {
-        val sms = allSms.value.filter { it.normalizedAddress == normalizedKey }.map { ThreadEvent.Sms(it) }
-        val calls = allCalls.value.filter { it.normalizedNumber == normalizedKey }.map { ThreadEvent.Call(it) }
-        return (sms + calls).sortedBy { it.timestamp }
-    }
-
-    fun annotationForThread(normalizedKey: String): AnnotationEntity? =
-        allAnnotations.value.firstOrNull { it.targetKey == normalizedKey }
-
-    fun markThreadRead(address: String) {
-        viewModelScope.launch {
-            c.syncRepository.markThreadRead(address)
-            runCatching { c.syncRepository.flushOutbox() }
-        }
-    }
-
-    fun saveAnnotation(
-        targetNumber: String,
-        labels: List<String>,
-        note: String,
-        isUnread: Boolean,
-        followUp: Boolean,
-        pinned: Boolean,
-    ) = launchBusy("Save annotation") {
-        c.syncRepository.saveAnnotation(targetNumber, labels, note, isUnread, followUp, pinned)
-        runCatching { c.syncRepository.flushOutbox() }
-        _bannerMessage.value = "Shared annotation saved"
-    }
-
-    fun sendSms(recipient: String, body: String, targetDeviceId: String?) =
-        launchBusy("Send SMS") {
-            if (targetDeviceId == null || targetDeviceId == c.vault.deviceId) {
-                val res = c.telephonyExecutor.sendSms(recipient, body)
-                if (res.ok) {
-                    val now = System.currentTimeMillis()
-                    val norm = PhoneNormalizer.normalize(recipient)
-                    val entity = SmsMessageEntity(
-                        itemId = E2eeCrypto.opaqueItemId("sms", "sms|$norm|$now|2|${body.hashCode()}"),
-                        address = recipient.trim(),
-                        normalizedAddress = norm,
-                        contactName = c.telephonyReader.lookupContactName(recipient),
-                        body = body,
-                        timestamp = now,
-                        direction = 2, // sent
-                        isRead = true,
-                        originDeviceId = c.vault.deviceId.orEmpty(),
-                        updatedAt = now,
-                    )
-                    c.syncRepository.ingestSmsBatch(listOf(entity), enqueueSync = true)
-                    runCatching { c.syncRepository.flushOutbox() }
-                }
-                _bannerMessage.value = res.message
-            } else {
-                c.syncRepository.sendRemoteCommand(
-                    targetDeviceId = targetDeviceId,
-                    commandType = "send_sms",
-                    targetNumber = recipient.trim(),
-                    messageBody = body,
-                )
-                _bannerMessage.value = "Encrypted SMS command queued for paired device"
-            }
-        }
-
-    fun triggerCall(number: String, targetDeviceId: String?, directCall: Boolean = false) =
-        launchBusy("Place call") {
-            if (targetDeviceId == null || targetDeviceId == c.vault.deviceId) {
-                val res = c.telephonyExecutor.triggerCall(number, directCall = directCall)
-                _bannerMessage.value = res.message
-            } else {
-                c.syncRepository.sendRemoteCommand(
-                    targetDeviceId = targetDeviceId,
-                    commandType = "place_call",
-                    targetNumber = number.trim(),
-                )
-                _bannerMessage.value = "Encrypted call command queued for paired device"
-            }
-        }
-
-    fun requestRemoteSync(targetDeviceId: String) = launchBusy("Remote sync") {
-        c.syncRepository.sendRemoteCommand(targetDeviceId = targetDeviceId, commandType = "sync_now")
-        _bannerMessage.value = "Sync request sent"
-    }
-
-    private fun handleIncomingRemoteCommand(cmd: RemoteCommandEntity) {
-        if (cmd.commandType == "sync_now") {
-            viewModelScope.launch {
-                c.syncRepository.acknowledgeCommand(cmd.commandId, "executing", true, "Sync started")
-                syncNow()
-                runCatching {
-                    c.syncRepository.acknowledgeCommand(cmd.commandId, "completed", true, "Sync finished")
-                }
-            }
-            return
-        }
-        if (c.vault.requireRemoteConfirmation) {
-            NotificationHelper.notifyRemoteCommand(
-                app,
-                cmd.commandId,
-                if (cmd.commandType == "send_sms") "Remote SMS Request" else "Remote Call Request",
-                "Tap to review request for ${cmd.targetNumber}",
-            )
-            _pendingConfirmCommand.value = cmd
-        } else {
-            executeRemoteCommand(cmd)
-        }
-    }
-
-    fun approvePendingCommand() {
-        val cmd = _pendingConfirmCommand.value ?: return
-        _pendingConfirmCommand.value = null
-        executeRemoteCommand(cmd)
-    }
-
-    fun rejectPendingCommand() {
-        val cmd = _pendingConfirmCommand.value ?: return
-        _pendingConfirmCommand.value = null
-        viewModelScope.launch {
-            runCatching {
-                c.syncRepository.acknowledgeCommand(
-                    cmd.commandId,
-                    status = "rejected",
-                    ok = false,
-                    message = "Rejected on target device",
-                )
-            }
-        }
-    }
-
-    private fun executeRemoteCommand(cmd: RemoteCommandEntity) {
-        viewModelScope.launch {
-            runCatching {
-                c.syncRepository.acknowledgeCommand(cmd.commandId, "executing", true, "Executing")
-            }
-            val result = when (cmd.commandType) {
-                "send_sms" -> c.telephonyExecutor.sendSms(cmd.targetNumber, cmd.messageBody)
-                "place_call" -> c.telephonyExecutor.triggerCall(cmd.targetNumber, directCall = false)
-                else -> com.cellcon.app.telephony.ExecutionResult(false, "Unknown command type")
-            }
-            runCatching {
-                c.syncRepository.acknowledgeCommand(
-                    cmd.commandId,
-                    status = if (result.ok) "completed" else "failed",
-                    ok = result.ok,
-                    message = result.message,
-                )
-            }
-            _bannerMessage.value = "Remote ${cmd.commandType}: ${result.message}"
-        }
-    }
-
-    // ---- Devices ----
-
-    fun revokeDevice(deviceId: String) = launchBusy("Revoke device") {
-        c.syncRepository.revokeDevice(deviceId)
-        _bannerMessage.value = "Device revoked"
-    }
-
-    // ---- Server Chunked Cloud Backup ----
-
-    fun refreshBackupInfo() = launchBusy("Backup status") {
-        refreshBackupInfoSilent()
-    }
-
-    private suspend fun refreshBackupInfoSilent() {
-        runCatching {
-            _backupStatus.value = c.backupRepository.getStatus()
-            _backupChunks.value = c.backupRepository.listChunks()
-        }
-    }
-
-    fun triggerCloudBackup() = launchBusy("Cloud backup") {
-        val res = c.backupRepository.triggerChunkBackup()
-        refreshBackupInfoSilent()
-        _bannerMessage.value = if (res.skipped) {
-            "Cloud backup up to date (no new records)"
-        } else {
-            "Uploaded ${res.createdChunks.size} encrypted backup chunk(s)"
-        }
-    }
-
-    fun verifyCloudBackup() = launchBusy("Verify backup") {
-        val res = c.backupRepository.verifyIntegrity()
-        _bannerMessage.value = if (res.ok) {
-            "Verified ${res.checked} chunk(s): all SHA-256 checksums match"
-        } else {
-            "Integrity check failed on one or more chunks!"
-        }
-    }
-
-    fun restoreCloudBackup() = launchBusy("Restore backup") {
-        val res = c.backupRepository.restoreAllChunks()
-        val pulled = c.syncRepository.pullDeltas()
-        refreshBackupInfoSilent()
+    fun backupNow() = launchBusy("Backup") {
+        val summary = c.backupMonitor.syncAllDeltasNow()
+        _lastBackupAtMs.value = c.vault.lastBackupAtMs
+        refreshVaultStatsSilent()
         _bannerMessage.value =
-            "Restored ${res.restoredRecords} record(s) from ${res.chunksProcessed} chunk(s) (pulled $pulled)"
+            "Synced: ↑${summary.pushed} ↓${summary.pulled} (calls +${summary.newCalls}, sms +${summary.newSms}, contacts +${summary.newContacts})"
     }
 
-    fun rebuildBackupIndex() = launchBusy("Rebuild index") {
-        val res = c.backupRepository.rebuildIndex()
-        refreshBackupInfoSilent()
-        _bannerMessage.value = "Indexed ${res.chunksIndexed} chunk(s) from ${res.manifestsFound} manifest(s)"
-    }
-
-    // ---- Local Import / Export (SAF) ----
-
-    fun exportBackup(format: BackupFormat, uri: Uri) = launchBusy("Export ${format.extension}") {
-        withContext(Dispatchers.IO) {
-            val bundle = BackupBundle(
-                sms = c.db.smsDao().getAllOnce(),
-                calls = c.db.callLogDao().getAllOnce(),
-                annotations = c.db.annotationDao().getAllOnce(),
-            )
-            app.contentResolver.openOutputStream(uri)?.use { out ->
-                when (format) {
-                    BackupFormat.XML -> XmlBackupCodec.export(bundle, out)
-                    BackupFormat.CSV -> CsvBackupCodec.export(bundle, out)
-                    BackupFormat.JSON -> JsonBackupCodec.export(bundle, out)
-                }
-            } ?: error("Unable to open destination file")
-            _bannerMessage.value =
-                "Exported ${bundle.sms.size} SMS & ${bundle.calls.size} calls (${format.extension.uppercase()})"
+    private suspend fun refreshVaultStatsSilent() {
+        runCatching {
+            val st = c.syncRepository.refreshVaultStats()
+            _vaultStats.value = st
+            st.lastBackupAt?.let { _lastBackupAtMs.value = maxOf(_lastBackupAtMs.value, it) }
         }
     }
 
-    fun importBackup(format: BackupFormat, uri: Uri) = launchBusy("Import ${format.extension}") {
-        withContext(Dispatchers.IO) {
-            val bundle = app.contentResolver.openInputStream(uri)?.use { input ->
-                when (format) {
-                    BackupFormat.XML -> XmlBackupCodec.import(input)
-                    BackupFormat.CSV -> CsvBackupCodec.import(input)
-                    BackupFormat.JSON -> JsonBackupCodec.import(input)
-                }
-            } ?: error("Unable to open selected file")
+    // ---- Exports & Imports (.vcf Contacts, .json Calls/SMS/Contacts) ----
 
-            c.syncRepository.ingestSmsBatch(bundle.sms, enqueueSync = true)
-            c.syncRepository.ingestCallBatch(bundle.calls, enqueueSync = true)
-            for (ann in bundle.annotations) {
-                c.syncRepository.saveAnnotation(
-                    targetNumber = ann.targetKey,
-                    labels = ann.labelsCsv.split(",").filter { it.isNotBlank() },
-                    note = ann.note,
-                    isUnread = ann.isUnread,
-                    followUp = ann.followUp,
-                    pinned = ann.pinned,
-                )
+    fun exportToUri(target: ExportTarget, uri: Uri) = launchBusy("Export") {
+        withContext(Dispatchers.IO) {
+            when (target) {
+                ExportTarget.CONTACTS_VCF -> {
+                    val list = c.db.contactDao().getAllOnce()
+                    app.contentResolver.openOutputStream(uri)?.use { out ->
+                        VcfBackupCodec.export(list, out)
+                    } ?: error("Cannot open destination file")
+                    _bannerMessage.value = "Exported ${list.size} contact(s) as .vcf"
+                }
+                ExportTarget.ALL_JSON -> {
+                    val bundle = BackupBundle(
+                        sms = c.db.smsDao().getAllOnce(),
+                        calls = c.db.callLogDao().getAllOnce(),
+                        contacts = c.db.contactDao().getAllOnce(),
+                    )
+                    app.contentResolver.openOutputStream(uri)?.use { out ->
+                        JsonBackupCodec.export(bundle, out)
+                    } ?: error("Cannot open destination file")
+                    _bannerMessage.value =
+                        "Exported ${bundle.calls.size} calls, ${bundle.sms.size} SMS, ${bundle.contacts.size} contacts (.json)"
+                }
             }
-            if (c.vault.isSignedIn) {
-                runCatching { c.syncRepository.flushOutbox() }
+        }
+    }
+
+    fun importFromUri(target: ExportTarget, uri: Uri) = launchBusy("Import") {
+        withContext(Dispatchers.IO) {
+            when (target) {
+                ExportTarget.CONTACTS_VCF -> {
+                    val list = app.contentResolver.openInputStream(uri)?.use { input ->
+                        VcfBackupCodec.import(input)
+                    } ?: error("Cannot open selected .vcf file")
+                    c.syncRepository.ingestContactsBatch(list, enqueueSync = true)
+                    if (c.vault.isSignedIn) runCatching { c.syncRepository.flushOutbox() }
+                    _bannerMessage.value = "Imported ${list.size} contact(s) into encrypted vault"
+                }
+                ExportTarget.ALL_JSON -> {
+                    val bundle = app.contentResolver.openInputStream(uri)?.use { input ->
+                        JsonBackupCodec.import(input)
+                    } ?: error("Cannot open selected .json file")
+                    c.syncRepository.ingestCallBatch(bundle.calls, enqueueSync = true)
+                    c.syncRepository.ingestSmsBatch(bundle.sms, enqueueSync = true)
+                    c.syncRepository.ingestContactsBatch(bundle.contacts, enqueueSync = true)
+                    if (c.vault.isSignedIn) runCatching { c.syncRepository.flushOutbox() }
+                    _bannerMessage.value =
+                        "Imported ${bundle.calls.size} calls, ${bundle.sms.size} SMS, ${bundle.contacts.size} contacts"
+                }
             }
-            _bannerMessage.value =
-                "Imported ${bundle.sms.size} SMS, ${bundle.calls.size} calls, ${bundle.annotations.size} annotations"
         }
     }
 
@@ -536,91 +255,5 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _busy.value = false
             }
         }
-    }
-
-    private fun buildThreadSummaries(
-        smsList: List<SmsMessageEntity>,
-        callList: List<CallLogEntity>,
-        annList: List<AnnotationEntity>,
-        rawQuery: String,
-        filter: TimelineFilter,
-    ): List<ThreadSummary> {
-        val smsByKey = smsList.groupBy { it.normalizedAddress }
-        val callsByKey = callList.groupBy { it.normalizedNumber }
-        val annByKey = annList.associateBy { it.targetKey }
-        val allKeys = (smsByKey.keys + callsByKey.keys).distinct()
-        val q = rawQuery.trim().lowercase()
-
-        return allKeys.mapNotNull { key ->
-            val sList = smsByKey[key].orEmpty()
-            val cList = callsByKey[key].orEmpty()
-            val ann = annByKey[key]
-            val latestSms = sList.maxByOrNull { it.timestamp }
-            val latestCall = cList.maxByOrNull { it.timestamp }
-
-            val lastIsCall = when {
-                latestSms == null -> true
-                latestCall == null -> false
-                else -> latestCall.timestamp > latestSms.timestamp
-            }
-            val displayAddr = latestSms?.address ?: latestCall?.number ?: key
-            val contactName = latestSms?.contactName ?: latestCall?.contactName
-            val lastTs = maxOf(latestSms?.timestamp ?: 0L, latestCall?.timestamp ?: 0L)
-            val preview = if (lastIsCall && latestCall != null) {
-                when (latestCall.callType) {
-                    1 -> "Incoming call (${latestCall.durationSec}s)"
-                    2 -> "Outgoing call (${latestCall.durationSec}s)"
-                    3 -> "Missed call"
-                    5 -> "Rejected call"
-                    6 -> "Blocked call"
-                    else -> "Call (${latestCall.durationSec}s)"
-                }
-            } else {
-                latestSms?.body.orEmpty()
-            }
-            val labels = ann?.labelsCsv?.split(",")?.filter { it.isNotBlank() }.orEmpty()
-            val unreadCount = sList.count { !it.isRead } + (if (ann?.isUnread == true) 1 else 0)
-
-            val summary = ThreadSummary(
-                normalizedKey = key,
-                displayAddress = displayAddr,
-                contactName = contactName,
-                lastTimestamp = lastTs,
-                previewText = preview,
-                lastIsCall = lastIsCall,
-                lastCallType = latestCall?.callType ?: 0,
-                lastCallDurationSec = latestCall?.durationSec ?: 0L,
-                smsCount = sList.size,
-                callCount = cList.size,
-                unreadCount = unreadCount,
-                labels = labels,
-                note = ann?.note.orEmpty(),
-                followUp = ann?.followUp ?: false,
-                pinned = ann?.pinned ?: false,
-            )
-
-            val matchesFilter = when (filter) {
-                TimelineFilter.ALL -> true
-                TimelineFilter.SMS -> summary.smsCount > 0
-                TimelineFilter.CALLS -> summary.callCount > 0
-                TimelineFilter.UNREAD -> summary.unreadCount > 0
-                TimelineFilter.FOLLOW_UP -> summary.followUp
-            }
-            if (!matchesFilter) return@mapNotNull null
-
-            if (q.isNotEmpty()) {
-                val hay = buildString {
-                    append(summary.displayAddress).append(' ')
-                    append(summary.contactName.orEmpty()).append(' ')
-                    append(summary.previewText).append(' ')
-                    append(summary.note).append(' ')
-                    append(summary.labels.joinToString(" ")).append(' ')
-                    sList.forEach { append(it.body).append(' ') }
-                }.lowercase()
-                if (!hay.contains(q)) return@mapNotNull null
-            }
-
-            summary
-        }.sortedWith(compareByDescending<ThreadSummary> { it.pinned }.thenByDescending { it.lastTimestamp })
     }
 }

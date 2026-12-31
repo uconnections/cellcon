@@ -1,0 +1,21 @@
+name = "cellcon-api"
+main = "src/index.ts"
+compatibility_date = "2025-05-01"
+
+[vars]
+ALLOW_REGISTRATION = "true"
+ACCESS_TTL_SEC = "3600"
+REFRESH_TTL_SEC = "2592000"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "cellcon-auth"
+database_id = "810c1812-1763-4117-9695-ee9f49cb66e9"
+
+[[durable_objects.bindings]]
+name = "USER_VAULT"
+class_name = "UserVault"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["UserVault"]

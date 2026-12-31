@@ -12,8 +12,8 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Hardware-backed (when available) Android Keystore vault for storing the unwrapped
- * Account Master Key (AMK), session tokens, and device settings at rest.
+ * Hardware-backed (when available) Android Keystore vault storing the unwrapped
+ * Account Master Key (AMK), session tokens, and incremental backup cursors.
  */
 class KeyStoreVault(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -82,23 +82,11 @@ class KeyStoreVault(context: Context) {
 
     fun getPlain(key: String): String? = prefs.getString(key, null)
 
-    fun putBool(key: String, value: Boolean) {
-        prefs.edit().putBoolean(key, value).apply()
-    }
-
-    fun getBool(key: String, default: Boolean): Boolean = prefs.getBoolean(key, default)
-
     fun putLong(key: String, value: Long) {
         prefs.edit().putLong(key, value).apply()
     }
 
     fun getLong(key: String, default: Long = 0L): Long = prefs.getLong(key, default)
-
-    // ---- Typed session properties ----
-
-    var serverUrl: String
-        get() = getPlain(K_SERVER_URL) ?: ""
-        set(value) = putPlain(K_SERVER_URL, value.trim().trimEnd('/'))
 
     var accountId: String?
         get() = getPlain(K_ACCOUNT_ID)
@@ -144,22 +132,21 @@ class KeyStoreVault(context: Context) {
         get() = getLong(K_LAST_CALL_READ_MS, 0L)
         set(value) = putLong(K_LAST_CALL_READ_MS, value)
 
-    /** Safety guard: require user confirmation before executing remote call/SMS commands. */
-    var requireRemoteConfirmation: Boolean
-        get() = getBool(K_REQUIRE_CONFIRM, true)
-        set(value) = putBool(K_REQUIRE_CONFIRM, value)
+    var lastContactReadMs: Long
+        get() = getLong(K_LAST_CONTACT_READ_MS, 0L)
+        set(value) = putLong(K_LAST_CONTACT_READ_MS, value)
+
+    var lastBackupAtMs: Long
+        get() = getLong(K_LAST_BACKUP_AT_MS, 0L)
+        set(value) = putLong(K_LAST_BACKUP_AT_MS, value)
 
     val isSignedIn: Boolean
         get() = !accessToken.isNullOrBlank() && accountId != null && deviceId != null && amkBytes != null
 
-    fun clearSession(keepServerUrl: Boolean = true) {
-        val savedUrl = serverUrl
+    fun clearSession() {
         val savedDevice = deviceName
         prefs.edit().clear().apply()
-        if (keepServerUrl) {
-            serverUrl = savedUrl
-            deviceName = savedDevice
-        }
+        deviceName = savedDevice
     }
 
     companion object {
@@ -167,7 +154,6 @@ class KeyStoreVault(context: Context) {
         private const val KEY_ALIAS = "cellcon_vault_master_key_v1"
         private const val PREFS_NAME = "cellcon_secure_prefs"
 
-        private const val K_SERVER_URL = "server_url"
         private const val K_ACCOUNT_ID = "account_id"
         private const val K_USERNAME = "username"
         private const val K_DEVICE_ID = "device_id"
@@ -179,6 +165,7 @@ class KeyStoreVault(context: Context) {
         private const val K_LAST_SYNC_SEQ = "last_sync_seq"
         private const val K_LAST_SMS_READ_MS = "last_sms_read_ms"
         private const val K_LAST_CALL_READ_MS = "last_call_read_ms"
-        private const val K_REQUIRE_CONFIRM = "require_remote_confirm"
+        private const val K_LAST_CONTACT_READ_MS = "last_contact_read_ms"
+        private const val K_LAST_BACKUP_AT_MS = "last_backup_at_ms"
     }
 }

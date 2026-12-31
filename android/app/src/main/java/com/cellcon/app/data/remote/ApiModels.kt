@@ -5,13 +5,6 @@ import com.cellcon.app.crypto.KdfParams
 import kotlinx.serialization.Serializable
 
 @Serializable
-data class HealthResponse(
-    val ok: Boolean,
-    val version: String,
-    val time: Long,
-)
-
-@Serializable
 data class PreloginRequest(val username: String)
 
 @Serializable
@@ -28,7 +21,6 @@ data class DeviceInfoDto(
     val deviceId: String? = null,
     val name: String,
     val platform: String = "android",
-    val publicKey: String? = null,
 )
 
 @Serializable
@@ -80,7 +72,6 @@ data class DeviceDto(
     val deviceId: String,
     val name: String,
     val platform: String,
-    val publicKey: String? = null,
     val createdAt: Long,
     val lastSeenAt: Long,
     val revokedAt: Long? = null,
@@ -139,115 +130,13 @@ data class SyncPullResponse(
 )
 
 @Serializable
-data class CreateCommandRequest(
-    val commandId: String,
-    val targetDeviceId: String,
-    val commandType: String,
-    val envelope: EncryptedEnvelope,
-    val expiresAt: Long,
-)
-
-@Serializable
-data class AckCommandRequest(
-    val status: String,
-    val resultEnvelope: EncryptedEnvelope? = null,
-)
-
-@Serializable
-data class RemoteCommandDto(
-    val commandId: String,
-    val sourceDeviceId: String,
-    val targetDeviceId: String,
-    val commandType: String,
-    val status: String,
-    val envelope: EncryptedEnvelope,
-    val resultEnvelope: EncryptedEnvelope? = null,
-    val createdAt: Long,
-    val updatedAt: Long,
-    val expiresAt: Long,
-)
-
-@Serializable
-data class CommandsListResponse(val commands: List<RemoteCommandDto>)
-
-@Serializable
-data class BackupStatusResponse(
-    val enabled: Boolean,
-    val backend: String,
-    val outerEncryptionEnabled: Boolean,
-    val lastBackedUpSeq: Long,
-    val pendingRecords: Int,
-    val chunkCount: Int,
-    val failedChunks: Int,
-    val totalStoredBytes: Long,
+data class VaultStatsResponse(
+    val calls: Int = 0,
+    val sms: Int = 0,
+    val contacts: Int = 0,
+    val total: Int = 0,
+    val latestSeq: Long = 0,
     val lastBackupAt: Long? = null,
-    val chunkMaxRecords: Int,
-    val chunkMaxBytes: Int,
-)
-
-@Serializable
-data class BackupChunkDto(
-    val chunkId: String,
-    val accountId: String,
-    val startSeq: Long,
-    val endSeq: Long,
-    val recordCount: Int,
-    val rawBytes: Long,
-    val storedBytes: Long,
-    val sha256: String,
-    val encrypted: Boolean,
-    val backend: String,
-    val storageKey: String,
-    val manifestKey: String,
-    val status: String,
-    val attempts: Int,
-    val lastError: String? = null,
-    val createdAt: Long,
-    val uploadedAt: Long? = null,
-)
-
-@Serializable
-data class BackupTriggerResponse(
-    val createdChunks: List<BackupChunkDto> = emptyList(),
-    val skipped: Boolean = false,
-    val reason: String? = null,
-)
-
-@Serializable
-data class BackupChunksResponse(val chunks: List<BackupChunkDto>)
-
-@Serializable
-data class BackupVerifyChunkDto(
-    val chunkId: String,
-    val ok: Boolean,
-    val expectedSha256: String? = null,
-    val actualSha256: String? = null,
-    val storedBytes: Long? = null,
-    val error: String? = null,
-)
-
-@Serializable
-data class BackupVerifyResponse(
-    val ok: Boolean,
-    val checked: Int,
-    val chunks: List<BackupVerifyChunkDto>,
-)
-
-@Serializable
-data class BackupRestoreRequest(val chunkIds: List<String>? = null)
-
-@Serializable
-data class BackupRestoreResponse(
-    val chunksProcessed: Int,
-    val restoredRecords: Int,
-    val skippedRecords: Int,
-    val latestSeq: Long,
-)
-
-@Serializable
-data class BackupRebuildIndexResponse(
-    val manifestsFound: Int,
-    val chunksIndexed: Int,
 )
 
 @Serializable
@@ -256,7 +145,7 @@ data class ErrorWrapper(val error: ErrorDetail? = null)
 @Serializable
 data class ErrorDetail(val code: String = "error", val message: String = "Request failed")
 
-// ---- Encrypted inner payload JSON models (never visible to server) ----
+// ---- Encrypted inner payload JSON models (never visible to Cloudflare D1 / DO) ----
 
 @Serializable
 data class SmsPayload(
@@ -266,7 +155,6 @@ data class SmsPayload(
     val timestamp: Long,
     val direction: Int,
     val isRead: Boolean = false,
-    val simSlot: Int = 0,
 )
 
 @Serializable
@@ -277,28 +165,21 @@ data class CallPayload(
     val durationSec: Long,
     val callType: Int,
     val isRead: Boolean = true,
-    val simSlot: Int = 0,
 )
 
 @Serializable
-data class AnnotationPayload(
-    val targetNumber: String,
-    val labels: List<String> = emptyList(),
-    val note: String = "",
-    val isUnread: Boolean = false,
-    val followUp: Boolean = false,
-    val pinned: Boolean = false,
+data class ContactPhoneDto(
+    val number: String,
+    val label: String = "MOBILE",
+)
+
+@Serializable
+data class ContactPayload(
+    val lookupKey: String,
+    val displayName: String,
+    val phones: List<ContactPhoneDto> = emptyList(),
+    val emails: List<String> = emptyList(),
+    val organization: String? = null,
+    val note: String? = null,
     val updatedAt: Long,
-)
-
-@Serializable
-data class CommandPayload(
-    val targetNumber: String = "",
-    val messageBody: String = "",
-)
-
-@Serializable
-data class CommandResultPayload(
-    val ok: Boolean,
-    val message: String,
 )

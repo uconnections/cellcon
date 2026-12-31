@@ -1,11 +1,9 @@
 package com.cellcon.app.ui.navigation
 
 object NavRoutes {
-    const val AUTH = "auth"
-    const val TIMELINE = "timeline"
+    const val HOME = "home"
+    const val CALLS = "calls"
+    const val SMS = "sms"
+    const val CONTACTS = "contacts"
     const val DEVICES = "devices"
-    const val SETTINGS = "settings"
-    const val THREAD = "thread/{normalizedKey}"
-
-    fun thread(normalizedKey: String): String = "thread/${java.net.URLEncoder.encode(normalizedKey, "UTF-8")}"
 }

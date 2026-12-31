@@ -18,92 +18,68 @@ class AuthRepository(
 ) {
     val isSignedIn: Boolean get() = vault.isSignedIn
 
-    suspend fun testServer(serverUrl: String): String {
-        val clean = serverUrl.trim().trimEnd('/')
-        val health = api.health(clean)
-        return "Connected to CellCon v${health.version}"
-    }
-
-    suspend fun register(
-        serverUrl: String,
-        username: String,
-        password: String,
-        deviceName: String,
-    ): AuthResponse = withContext(Dispatchers.Default) {
-        val cleanUrl = serverUrl.trim().trimEnd('/')
-        val cleanUser = username.trim().lowercase()
-        val material = E2eeCrypto.createAccountKeyMaterial(cleanUser, password)
-        val res = api.register(
-            cleanUrl,
-            RegisterRequest(
-                username = cleanUser,
-                authKey = material.authKeyB64,
-                authSalt = material.authSaltB64,
-                kdfSalt = material.kdfSaltB64,
-                kdfParams = material.kdfParams,
-                wrappedAmk = material.wrappedAmk,
-                device = DeviceInfoDto(
-                    name = deviceName.trim().ifBlank { vault.deviceName },
-                    platform = "android",
+    suspend fun register(username: String, password: String, deviceName: String): AuthResponse =
+        withContext(Dispatchers.Default) {
+            val cleanUser = username.trim().lowercase()
+            val material = E2eeCrypto.createAccountKeyMaterial(cleanUser, password)
+            val res = api.register(
+                RegisterRequest(
+                    username = cleanUser,
+                    authKey = material.authKeyB64,
+                    authSalt = material.authSaltB64,
+                    kdfSalt = material.kdfSaltB64,
+                    kdfParams = material.kdfParams,
+                    wrappedAmk = material.wrappedAmk,
+                    device = DeviceInfoDto(
+                        name = deviceName.trim().ifBlank { vault.deviceName },
+                        platform = "android",
+                    ),
                 ),
-            ),
-        )
-        persistSession(cleanUrl, deviceName, res, material.amkBytes)
-        res
-    }
-
-    suspend fun login(
-        serverUrl: String,
-        username: String,
-        password: String,
-        deviceName: String,
-    ): AuthResponse = withContext(Dispatchers.Default) {
-        val cleanUrl = serverUrl.trim().trimEnd('/')
-        val cleanUser = username.trim().lowercase()
-        val pre = api.prelogin(cleanUrl, cleanUser)
-        val pwChars = password.toCharArray()
-        val authKeyB64 = try {
-            val authKey = E2eeCrypto.derivePasswordKey(
-                pwChars,
-                E2eeCrypto.b64Decode(pre.authSalt),
-                pre.kdfParams,
             )
-            E2eeCrypto.b64Encode(authKey)
-        } finally {
-            pwChars.fill('\u0000')
+            persistSession(deviceName, res, material.amkBytes)
+            res
         }
 
-        val res = api.login(
-            cleanUrl,
-            LoginRequest(
-                username = cleanUser,
-                authKey = authKeyB64,
-                device = DeviceInfoDto(
-                    deviceId = vault.deviceId,
-                    name = deviceName.trim().ifBlank { vault.deviceName },
-                    platform = "android",
+    suspend fun login(username: String, password: String, deviceName: String): AuthResponse =
+        withContext(Dispatchers.Default) {
+            val cleanUser = username.trim().lowercase()
+            val pre = api.prelogin(cleanUser)
+            val pwChars = password.toCharArray()
+            val authKeyB64 = try {
+                val authKey = E2eeCrypto.derivePasswordKey(
+                    pwChars,
+                    E2eeCrypto.b64Decode(pre.authSalt),
+                    pre.kdfParams,
+                )
+                E2eeCrypto.b64Encode(authKey)
+            } finally {
+                pwChars.fill('\u0000')
+            }
+
+            val res = api.login(
+                LoginRequest(
+                    username = cleanUser,
+                    authKey = authKeyB64,
+                    device = DeviceInfoDto(
+                        deviceId = vault.deviceId,
+                        name = deviceName.trim().ifBlank { vault.deviceName },
+                        platform = "android",
+                    ),
                 ),
-            ),
-        )
+            )
 
-        val amk = E2eeCrypto.unwrapAccountMasterKey(
-            username = cleanUser,
-            password = password,
-            kdfSaltB64 = res.kdfSalt,
-            kdfParams = res.kdfParams,
-            wrappedAmk = res.wrappedAmk,
-        )
-        persistSession(cleanUrl, deviceName, res, amk)
-        res
-    }
+            val amk = E2eeCrypto.unwrapAccountMasterKey(
+                username = cleanUser,
+                password = password,
+                kdfSaltB64 = res.kdfSalt,
+                kdfParams = res.kdfParams,
+                wrappedAmk = res.wrappedAmk,
+            )
+            persistSession(deviceName, res, amk)
+            res
+        }
 
-    private fun persistSession(
-        serverUrl: String,
-        deviceName: String,
-        res: AuthResponse,
-        amk: ByteArray,
-    ) {
-        vault.serverUrl = serverUrl
+    private fun persistSession(deviceName: String, res: AuthResponse, amk: ByteArray) {
         vault.deviceName = deviceName.trim().ifBlank { vault.deviceName }
         vault.accountId = res.accountId
         vault.username = res.username
@@ -117,11 +93,9 @@ class AuthRepository(
 
     suspend fun logout(clearLocalData: Boolean = false) {
         runCatching { api.logout() }
-        vault.clearSession(keepServerUrl = true)
+        vault.clearSession()
         if (clearLocalData) {
-            withContext(Dispatchers.IO) {
-                db.clearAllTables()
-            }
+            withContext(Dispatchers.IO) { db.clearAllTables() }
         }
     }
 }

@@ -9,19 +9,17 @@ import androidx.room.RoomDatabase
     entities = [
         SmsMessageEntity::class,
         CallLogEntity::class,
-        AnnotationEntity::class,
-        RemoteCommandEntity::class,
+        ContactEntity::class,
         DeviceEntity::class,
         SyncOutboxEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class CellConDatabase : RoomDatabase() {
     abstract fun smsDao(): SmsDao
     abstract fun callLogDao(): CallLogDao
-    abstract fun annotationDao(): AnnotationDao
-    abstract fun remoteCommandDao(): RemoteCommandDao
+    abstract fun contactDao(): ContactDao
     abstract fun deviceDao(): DeviceDao
     abstract fun syncOutboxDao(): SyncOutboxDao
 
@@ -34,7 +32,7 @@ abstract class CellConDatabase : RoomDatabase() {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     CellConDatabase::class.java,
-                    "cellcon_local.db",
+                    "cellcon_vault.db",
                 )
                     .fallbackToDestructiveMigration()
                     .build()

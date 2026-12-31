@@ -1,5 +1,6 @@
 package com.cellcon.app.data.remote
 
+import com.cellcon.app.BuildConfig
 import com.cellcon.app.crypto.KeyStoreVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -18,10 +19,15 @@ import java.util.concurrent.TimeUnit
 class ApiException(val statusCode: Int, val code: String, override val message: String) :
     IOException("HTTP $statusCode ($code): $message")
 
+/**
+ * REST client pointing at the hardcoded CellCon Cloudflare Worker backend (BuildConfig.API_BASE_URL).
+ */
 class CellConApi(
     private val vault: KeyStoreVault,
     val okHttpClient: OkHttpClient = defaultClient(),
 ) {
+    val baseUrl: String = BuildConfig.API_BASE_URL.trimEnd('/')
+
     val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -30,36 +36,23 @@ class CellConApi(
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val refreshMutex = Mutex()
 
-    private fun baseUrl(): String {
-        val url = vault.serverUrl.trim().trimEnd('/')
-        if (url.isEmpty()) throw ApiException(0, "no_server_url", "Server URL is not configured")
-        return url
-    }
-
-    // ---- Health & Auth ----
-
-    suspend fun health(serverUrlOverride: String? = null): HealthResponse {
-        val base = (serverUrlOverride ?: baseUrl()).trim().trimEnd('/')
-        return executeRaw("GET", "$base/api/v1/health", null, null) { json.decodeFromString(it) }
-    }
-
-    suspend fun prelogin(serverUrl: String, username: String): PreloginResponse {
+    suspend fun prelogin(username: String): PreloginResponse {
         val body = json.encodeToString(PreloginRequest(username.trim().lowercase()))
-        return executeRaw("POST", "${serverUrl.trimEnd('/')}/api/v1/auth/prelogin", body, null) {
+        return executeRaw("POST", "$baseUrl/api/v1/auth/prelogin", body, null) {
             json.decodeFromString(it)
         }
     }
 
-    suspend fun register(serverUrl: String, request: RegisterRequest): AuthResponse {
+    suspend fun register(request: RegisterRequest): AuthResponse {
         val body = json.encodeToString(request)
-        return executeRaw("POST", "${serverUrl.trimEnd('/')}/api/v1/auth/register", body, null) {
+        return executeRaw("POST", "$baseUrl/api/v1/auth/register", body, null) {
             json.decodeFromString(it)
         }
     }
 
-    suspend fun login(serverUrl: String, request: LoginRequest): AuthResponse {
+    suspend fun login(request: LoginRequest): AuthResponse {
         val body = json.encodeToString(request)
-        return executeRaw("POST", "${serverUrl.trimEnd('/')}/api/v1/auth/login", body, null) {
+        return executeRaw("POST", "$baseUrl/api/v1/auth/login", body, null) {
             json.decodeFromString(it)
         }
     }
@@ -68,16 +61,12 @@ class CellConApi(
         authedRequest("POST", "/api/v1/auth/logout", "{}") { it }
     }
 
-    // ---- Devices ----
-
     suspend fun listDevices(): DevicesResponse =
         authedRequest("GET", "/api/v1/devices", null) { json.decodeFromString(it) }
 
     suspend fun revokeDevice(deviceId: String) {
         authedRequest("DELETE", "/api/v1/devices/$deviceId", null) { it }
     }
-
-    // ---- Sync ----
 
     suspend fun pushSync(items: List<SyncPushItemDto>): SyncPushResponse {
         val body = json.encodeToString(SyncPushRequest(items))
@@ -91,50 +80,12 @@ class CellConApi(
         }
     }
 
-    // ---- Remote Commands ----
+    suspend fun vaultStats(): VaultStatsResponse =
+        authedRequest("GET", "/api/v1/vault/stats", null) { json.decodeFromString(it) }
 
-    suspend fun createCommand(request: CreateCommandRequest): RemoteCommandDto {
-        val body = json.encodeToString(request)
-        return authedRequest("POST", "/api/v1/commands", body) { json.decodeFromString(it) }
+    suspend fun wipeVault() {
+        authedRequest("DELETE", "/api/v1/vault", null) { it }
     }
-
-    suspend fun listCommands(scope: String = "all", status: String? = null): CommandsListResponse {
-        val statusParam = if (status != null) "&status=$status" else ""
-        return authedRequest("GET", "/api/v1/commands?scope=$scope$statusParam", null) {
-            json.decodeFromString(it)
-        }
-    }
-
-    suspend fun ackCommand(commandId: String, request: AckCommandRequest): RemoteCommandDto {
-        val body = json.encodeToString(request)
-        return authedRequest("POST", "/api/v1/commands/$commandId/ack", body) {
-            json.decodeFromString(it)
-        }
-    }
-
-    // ---- Chunked Cloud Backup ----
-
-    suspend fun backupStatus(): BackupStatusResponse =
-        authedRequest("GET", "/api/v1/backup/status", null) { json.decodeFromString(it) }
-
-    suspend fun backupTrigger(): BackupTriggerResponse =
-        authedRequest("POST", "/api/v1/backup/trigger", "{}") { json.decodeFromString(it) }
-
-    suspend fun backupChunks(): BackupChunksResponse =
-        authedRequest("GET", "/api/v1/backup/chunks", null) { json.decodeFromString(it) }
-
-    suspend fun backupVerify(): BackupVerifyResponse =
-        authedRequest("POST", "/api/v1/backup/verify", "{}") { json.decodeFromString(it) }
-
-    suspend fun backupRestore(chunkIds: List<String>? = null): BackupRestoreResponse {
-        val body = json.encodeToString(BackupRestoreRequest(chunkIds))
-        return authedRequest("POST", "/api/v1/backup/restore", body) { json.decodeFromString(it) }
-    }
-
-    suspend fun backupRebuildIndex(): BackupRebuildIndexResponse =
-        authedRequest("POST", "/api/v1/backup/rebuild-index", "{}") { json.decodeFromString(it) }
-
-    // ---- Internals with single-flight token refresh ----
 
     private suspend fun <T> authedRequest(
         method: String,
@@ -142,26 +93,24 @@ class CellConApi(
         body: String?,
         parser: (String) -> T,
     ): T {
-        val url = "${baseUrl()}$path"
         val token = vault.accessToken ?: throw ApiException(401, "unauthorized", "Not signed in")
         return try {
-            executeRaw(method, url, body, token, parser)
+            executeRaw(method, "$baseUrl$path", body, token, parser)
         } catch (exc: ApiException) {
             if (exc.statusCode == 401 && refreshAccessToken()) {
-                val refreshedToken = vault.accessToken ?: throw exc
-                executeRaw(method, url, body, refreshedToken, parser)
+                val refreshed = vault.accessToken ?: throw exc
+                executeRaw(method, "$baseUrl$path", body, refreshed, parser)
             } else {
                 throw exc
             }
         }
     }
 
-    suspend fun refreshAccessToken(): Boolean = refreshMutex.withLock {
+    private suspend fun refreshAccessToken(): Boolean = refreshMutex.withLock {
         val refreshToken = vault.refreshToken ?: return@withLock false
         return@withLock try {
-            val url = "${baseUrl()}/api/v1/auth/refresh"
             val body = json.encodeToString(RefreshRequest(refreshToken))
-            val res = executeRaw("POST", url, body, null) {
+            val res = executeRaw("POST", "$baseUrl/api/v1/auth/refresh", body, null) {
                 json.decodeFromString<RefreshResponse>(it)
             }
             vault.accessToken = res.accessToken
@@ -188,7 +137,6 @@ class CellConApi(
             "GET" -> builder.get()
             "DELETE" -> if (reqBody != null) builder.delete(reqBody) else builder.delete()
             "POST" -> builder.post(reqBody ?: "".toRequestBody(jsonMedia))
-            "PUT" -> builder.put(reqBody ?: "".toRequestBody(jsonMedia))
             else -> builder.method(method.uppercase(), reqBody)
         }
         okHttpClient.newCall(builder.build()).execute().use { resp ->

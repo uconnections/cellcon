@@ -1,9 +1,10 @@
 package com.cellcon.app.backup
 
 import com.cellcon.app.crypto.E2eeCrypto
-import com.cellcon.app.data.local.AnnotationEntity
 import com.cellcon.app.data.local.CallLogEntity
+import com.cellcon.app.data.local.ContactEntity
 import com.cellcon.app.data.local.SmsMessageEntity
+import com.cellcon.app.data.remote.ContactPhoneDto
 import com.cellcon.app.data.repo.PhoneNormalizer
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -20,7 +21,7 @@ object JsonBackupCodec {
 
     fun export(bundle: BackupBundle, out: OutputStream) {
         val doc = JsonBackupDocument(
-            formatVersion = 1,
+            formatVersion = 2,
             exportedAt = System.currentTimeMillis(),
             sms = bundle.sms.map {
                 JsonSmsRecord(
@@ -42,15 +43,21 @@ object JsonBackupCodec {
                     isRead = it.isRead,
                 )
             },
-            annotations = bundle.annotations.map {
-                JsonAnnotationRecord(
-                    targetKey = it.targetKey,
-                    labels = it.labelsCsv.split(",").filter { l -> l.isNotBlank() },
-                    note = it.note,
-                    isUnread = it.isUnread,
-                    followUp = it.followUp,
-                    pinned = it.pinned,
-                    updatedAt = it.updatedAt,
+            contacts = bundle.contacts.map { c ->
+                val phones = runCatching {
+                    json.decodeFromString<List<ContactPhoneDto>>(c.phonesJson)
+                }.getOrDefault(emptyList())
+                val emails = runCatching {
+                    json.decodeFromString<List<String>>(c.emailsJson)
+                }.getOrDefault(emptyList())
+                JsonContactRecord(
+                    lookupKey = c.lookupKey,
+                    displayName = c.displayName,
+                    phones = phones,
+                    emails = emails,
+                    organization = c.organization,
+                    note = c.note,
+                    updatedAt = c.updatedAt,
                 )
             },
         )
@@ -89,19 +96,18 @@ object JsonBackupCodec {
                 updatedAt = it.timestamp,
             )
         }
-        val annotations = doc.annotations.map {
-            val norm = PhoneNormalizer.normalize(it.targetKey)
-            AnnotationEntity(
-                targetKey = norm,
-                itemId = E2eeCrypto.opaqueItemId("ann", norm),
-                labelsCsv = it.labels.joinToString(","),
-                note = it.note,
-                isUnread = it.isUnread,
-                followUp = it.followUp,
-                pinned = it.pinned,
-                updatedAt = it.updatedAt,
+        val contacts = doc.contacts.map { c ->
+            ContactEntity(
+                itemId = E2eeCrypto.opaqueItemId("cnt", "contact|${c.lookupKey}"),
+                lookupKey = c.lookupKey,
+                displayName = c.displayName,
+                phonesJson = json.encodeToString(c.phones),
+                emailsJson = json.encodeToString(c.emails),
+                organization = c.organization,
+                note = c.note,
+                updatedAt = c.updatedAt,
             )
         }
-        return BackupBundle(sms = sms, calls = calls, annotations = annotations)
+        return BackupBundle(sms = sms, calls = calls, contacts = contacts)
     }
 }

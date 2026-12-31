@@ -14,6 +14,7 @@ class CellConApp : Application() {
         NotificationHelper.ensureChannels(this)
         container = AppContainer(this)
         if (container.vault.isSignedIn) {
+            container.backupMonitor.start()
             SyncScheduler.schedulePeriodic(this)
         }
     }

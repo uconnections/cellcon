@@ -1,5 +1,6 @@
 package com.cellcon.app.data.remote
 
+import com.cellcon.app.BuildConfig
 import com.cellcon.app.crypto.KeyStoreVault
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,11 +30,8 @@ import okhttp3.WebSocketListener
 sealed interface WsEvent {
     data class Connected(val deviceId: String, val latestSeq: Long) : WsEvent
     data class SyncItems(val items: List<SyncItemDto>, val latestSeq: Long) : WsEvent
-    data class CommandCreated(val command: RemoteCommandDto) : WsEvent
-    data class CommandUpdated(val command: RemoteCommandDto) : WsEvent
     data class DevicePresence(val deviceId: String, val online: Boolean) : WsEvent
     data class DeviceRevoked(val deviceId: String) : WsEvent
-    data class BackupCompleted(val chunkCount: Int) : WsEvent
 }
 
 class SyncWebSocket(
@@ -45,7 +43,7 @@ class SyncWebSocket(
     private var socket: WebSocket? = null
     private var reconnectJob: Job? = null
     private var shouldRun = false
-    private var backoffMs = 1500L
+    private var backoffMs = 2000L
 
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
@@ -55,7 +53,7 @@ class SyncWebSocket(
 
     fun start() {
         shouldRun = true
-        backoffMs = 1500L
+        backoffMs = 2000L
         connectInternal()
     }
 
@@ -72,25 +70,23 @@ class SyncWebSocket(
         socket?.send("""{"type":"sync.request","since":$sinceSeq}""")
     }
 
-    private fun wsUrl(): String? {
-        val base = vault.serverUrl.trim().trimEnd('/')
-        if (base.isEmpty()) return null
-        val schemeConverted = when {
+    private fun wsUrl(): String {
+        val base = BuildConfig.API_BASE_URL.trim().trimEnd('/')
+        val wsBase = when {
             base.startsWith("https://") -> "wss://" + base.removePrefix("https://")
             base.startsWith("http://") -> "ws://" + base.removePrefix("http://")
-            else -> "ws://$base"
+            else -> "wss://$base"
         }
-        return "$schemeConverted/api/v1/ws"
+        return "$wsBase/api/v1/ws"
     }
 
     private fun connectInternal() {
         if (!shouldRun || !vault.isSignedIn) return
-        val url = wsUrl() ?: return
         val token = vault.accessToken ?: return
 
         socket?.cancel()
         val req = Request.Builder()
-            .url(url)
+            .url(wsUrl())
             .header("Authorization", "Bearer $token")
             .build()
 
@@ -99,7 +95,7 @@ class SyncWebSocket(
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     _connected.value = true
-                    backoffMs = 1500L
+                    backoffMs = 2000L
                     webSocket.send("""{"type":"ping"}""")
                 }
 
@@ -137,45 +133,31 @@ class SyncWebSocket(
     private fun parseAndEmit(text: String) {
         try {
             val obj: JsonObject = json.parseToJsonElement(text).jsonObject
-            val type = obj["type"]?.jsonPrimitive?.content ?: return
-            when (type) {
-                "connected" -> {
-                    val devId = obj["deviceId"]?.jsonPrimitive?.content.orEmpty()
-                    val latest = obj["latestSeq"]?.jsonPrimitive?.longOrNull ?: 0L
-                    _events.tryEmit(WsEvent.Connected(devId, latest))
-                }
+            when (obj["type"]?.jsonPrimitive?.content) {
+                "connected" -> _events.tryEmit(
+                    WsEvent.Connected(
+                        obj["deviceId"]?.jsonPrimitive?.content.orEmpty(),
+                        obj["latestSeq"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    )
+                )
                 "sync.items" -> {
                     val itemsEl = obj["items"] ?: return
                     val items = json.decodeFromString<List<SyncItemDto>>(itemsEl.toString())
                     val latest = obj["latestSeq"]?.jsonPrimitive?.longOrNull ?: 0L
                     _events.tryEmit(WsEvent.SyncItems(items, latest))
                 }
-                "command.created" -> {
-                    val cmdEl = obj["command"] ?: return
-                    val cmd = json.decodeFromString<RemoteCommandDto>(cmdEl.toString())
-                    _events.tryEmit(WsEvent.CommandCreated(cmd))
-                }
-                "command.updated" -> {
-                    val cmdEl = obj["command"] ?: return
-                    val cmd = json.decodeFromString<RemoteCommandDto>(cmdEl.toString())
-                    _events.tryEmit(WsEvent.CommandUpdated(cmd))
-                }
-                "device.presence" -> {
-                    val devId = obj["deviceId"]?.jsonPrimitive?.content.orEmpty()
-                    val online = obj["online"]?.jsonPrimitive?.booleanOrNull ?: false
-                    _events.tryEmit(WsEvent.DevicePresence(devId, online))
-                }
-                "device.revoked" -> {
-                    val devId = obj["deviceId"]?.jsonPrimitive?.content.orEmpty()
-                    _events.tryEmit(WsEvent.DeviceRevoked(devId))
-                }
-                "backup.completed" -> {
-                    val count = obj["chunkCount"]?.jsonPrimitive?.longOrNull?.toInt() ?: 0
-                    _events.tryEmit(WsEvent.BackupCompleted(count))
-                }
+                "device.presence" -> _events.tryEmit(
+                    WsEvent.DevicePresence(
+                        obj["deviceId"]?.jsonPrimitive?.content.orEmpty(),
+                        obj["online"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    )
+                )
+                "device.revoked" -> _events.tryEmit(
+                    WsEvent.DeviceRevoked(obj["deviceId"]?.jsonPrimitive?.content.orEmpty())
+                )
             }
         } catch (_: Exception) {
-            // Ignore malformed push frames safely
+            // ignore malformed frames
         }
     }
 }

@@ -2,33 +2,27 @@ package com.cellcon.app.data.repo
 
 import com.cellcon.app.crypto.E2eeCrypto
 import com.cellcon.app.crypto.KeyStoreVault
-import com.cellcon.app.data.local.AnnotationEntity
 import com.cellcon.app.data.local.CallLogEntity
 import com.cellcon.app.data.local.CellConDatabase
+import com.cellcon.app.data.local.ContactEntity
 import com.cellcon.app.data.local.DeviceEntity
-import com.cellcon.app.data.local.RemoteCommandEntity
 import com.cellcon.app.data.local.SmsMessageEntity
 import com.cellcon.app.data.local.SyncOutboxEntity
-import com.cellcon.app.data.remote.AckCommandRequest
-import com.cellcon.app.data.remote.AnnotationPayload
 import com.cellcon.app.data.remote.CallPayload
 import com.cellcon.app.data.remote.CellConApi
-import com.cellcon.app.data.remote.CommandPayload
-import com.cellcon.app.data.remote.CommandResultPayload
-import com.cellcon.app.data.remote.CreateCommandRequest
-import com.cellcon.app.data.remote.RemoteCommandDto
+import com.cellcon.app.data.remote.ContactPayload
+import com.cellcon.app.data.remote.ContactPhoneDto
 import com.cellcon.app.data.remote.SmsPayload
 import com.cellcon.app.data.remote.SyncItemDto
 import com.cellcon.app.data.remote.SyncPushItemDto
+import com.cellcon.app.data.remote.VaultStatsResponse
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
-import java.util.UUID
 
 object PhoneNormalizer {
-    /** Keeps leading '+' if present and digits only; compares last 10 digits for local/intl match. */
     fun normalize(raw: String): String {
         val cleaned = raw.trim().filter { it.isDigit() || it == '+' }
         if (cleaned.isEmpty()) return "unknown"
@@ -44,12 +38,11 @@ class SyncRepository(
 ) {
     val smsFlow: Flow<List<SmsMessageEntity>> = db.smsDao().observeAll()
     val callsFlow: Flow<List<CallLogEntity>> = db.callLogDao().observeAll()
-    val annotationsFlow: Flow<List<AnnotationEntity>> = db.annotationDao().observeAll()
+    val contactsFlow: Flow<List<ContactEntity>> = db.contactDao().observeAll()
     val devicesFlow: Flow<List<DeviceEntity>> = db.deviceDao().observeAll()
-    val commandsFlow: Flow<List<RemoteCommandEntity>> = db.remoteCommandDao().observeAll()
     val pendingOutboxCount: Flow<Int> = db.syncOutboxDao().observeCount()
 
-    // ---- Local ingest + enqueue E2EE sync ----
+    // ---- Ingest read-only deltas into local Room DB + E2EE outbox ----
 
     suspend fun ingestSmsBatch(messages: List<SmsMessageEntity>, enqueueSync: Boolean = true) =
         withContext(Dispatchers.IO) {
@@ -66,7 +59,6 @@ class SyncRepository(
                         timestamp = m.timestamp,
                         direction = m.direction,
                         isRead = m.isRead,
-                        simSlot = m.simSlot,
                     )
                     SyncOutboxEntity(
                         itemId = m.itemId,
@@ -95,7 +87,6 @@ class SyncRepository(
                         durationSec = c.durationSec,
                         callType = c.callType,
                         isRead = c.isRead,
-                        simSlot = c.simSlot,
                     )
                     SyncOutboxEntity(
                         itemId = c.itemId,
@@ -109,74 +100,49 @@ class SyncRepository(
             }
         }
 
-    suspend fun saveAnnotation(
-        targetNumber: String,
-        labels: List<String>,
-        note: String,
-        isUnread: Boolean,
-        followUp: Boolean,
-        pinned: Boolean,
-    ) = withContext(Dispatchers.IO) {
-        val norm = PhoneNormalizer.normalize(targetNumber)
-        val itemId = E2eeCrypto.opaqueItemId("ann", norm)
-        val now = System.currentTimeMillis()
-        val cleanLabels = labels.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        val entity = AnnotationEntity(
-            targetKey = norm,
-            itemId = itemId,
-            labelsCsv = cleanLabels.joinToString(","),
-            note = note.trim(),
-            isUnread = isUnread,
-            followUp = followUp,
-            pinned = pinned,
-            updatedAt = now,
-            originDeviceId = vault.deviceId.orEmpty(),
-        )
-        db.annotationDao().upsert(entity)
-        val payload = AnnotationPayload(
-            targetNumber = targetNumber,
-            labels = cleanLabels,
-            note = entity.note,
-            isUnread = isUnread,
-            followUp = followUp,
-            pinned = pinned,
-            updatedAt = now,
-        )
-        db.syncOutboxDao().enqueue(
-            SyncOutboxEntity(
-                itemId = itemId,
-                kind = "annotation",
-                payloadJson = api.json.encodeToString(payload),
-                clientTimestamp = now,
-            )
-        )
-    }
-
-    suspend fun markThreadRead(targetNumber: String) = withContext(Dispatchers.IO) {
-        val norm = PhoneNormalizer.normalize(targetNumber)
-        db.smsDao().markThreadRead(norm)
-        db.callLogDao().markThreadRead(norm)
-        val existing = db.annotationDao().getByKey(norm)
-        if (existing != null && existing.isUnread) {
-            saveAnnotation(
-                targetNumber = targetNumber,
-                labels = existing.labelsCsv.split(",").filter { it.isNotBlank() },
-                note = existing.note,
-                isUnread = false,
-                followUp = existing.followUp,
-                pinned = existing.pinned,
-            )
+    suspend fun ingestContactsBatch(contacts: List<ContactEntity>, enqueueSync: Boolean = true) =
+        withContext(Dispatchers.IO) {
+            if (contacts.isEmpty()) return@withContext
+            val origin = vault.deviceId.orEmpty()
+            val entities = contacts.map { if (it.originDeviceId.isEmpty()) it.copy(originDeviceId = origin) else it }
+            db.contactDao().upsertAll(entities)
+            if (enqueueSync) {
+                val outbox = entities.map { c ->
+                    val phones = runCatching {
+                        api.json.decodeFromString<List<ContactPhoneDto>>(c.phonesJson)
+                    }.getOrDefault(emptyList())
+                    val emails = runCatching {
+                        api.json.decodeFromString<List<String>>(c.emailsJson)
+                    }.getOrDefault(emptyList())
+                    val payload = ContactPayload(
+                        lookupKey = c.lookupKey,
+                        displayName = c.displayName,
+                        phones = phones,
+                        emails = emails,
+                        organization = c.organization,
+                        note = c.note,
+                        updatedAt = c.updatedAt,
+                    )
+                    SyncOutboxEntity(
+                        itemId = c.itemId,
+                        kind = "contact",
+                        payloadJson = api.json.encodeToString(payload),
+                        clientTimestamp = c.updatedAt,
+                        deleted = c.deleted,
+                    )
+                }
+                db.syncOutboxDao().enqueueAll(outbox)
+            }
         }
-    }
 
-    // ---- Push & Pull E2EE Sync ----
+    // ---- Batched E2EE Push & Delta Pull (single HTTPS request per coalesced flush!) ----
 
     suspend fun flushOutbox(): Int = withContext(Dispatchers.IO) {
         val amk = vault.amkBytes ?: return@withContext 0
         val accountId = vault.accountId ?: return@withContext 0
         var totalPushed = 0
         while (true) {
-            val batch = db.syncOutboxDao().getBatch(100)
+            val batch = db.syncOutboxDao().getBatch(200)
             if (batch.isEmpty()) break
             val pushDtos = batch.map { item ->
                 val env = E2eeCrypto.encryptSyncPayload(
@@ -199,6 +165,9 @@ class SyncRepository(
             api.pushSync(pushDtos)
             db.syncOutboxDao().deleteByIds(batch.map { it.itemId })
             totalPushed += batch.size
+        }
+        if (totalPushed > 0) {
+            vault.lastBackupAtMs = System.currentTimeMillis()
         }
         totalPushed
     }
@@ -247,7 +216,6 @@ class SyncRepository(
                                     timestamp = p.timestamp,
                                     direction = p.direction,
                                     isRead = p.isRead,
-                                    simSlot = p.simSlot,
                                     originDeviceId = item.originDeviceId,
                                     deleted = item.deleted,
                                     updatedAt = item.clientTimestamp,
@@ -269,7 +237,6 @@ class SyncRepository(
                                     durationSec = p.durationSec,
                                     callType = p.callType,
                                     isRead = p.isRead,
-                                    simSlot = p.simSlot,
                                     originDeviceId = item.originDeviceId,
                                     deleted = item.deleted,
                                     updatedAt = item.clientTimestamp,
@@ -277,22 +244,22 @@ class SyncRepository(
                             )
                         }
                     }
-                    "annotation" -> {
-                        val p = api.json.decodeFromString<AnnotationPayload>(plainJson)
-                        val norm = PhoneNormalizer.normalize(p.targetNumber)
-                        val existing = db.annotationDao().getByKey(norm)
+                    "contact" -> {
+                        val p = api.json.decodeFromString<ContactPayload>(plainJson)
+                        val existing = db.contactDao().getById(item.itemId)
                         if (existing == null || p.updatedAt >= existing.updatedAt) {
-                            db.annotationDao().upsert(
-                                AnnotationEntity(
-                                    targetKey = norm,
+                            db.contactDao().upsert(
+                                ContactEntity(
                                     itemId = item.itemId,
-                                    labelsCsv = p.labels.joinToString(","),
+                                    lookupKey = p.lookupKey,
+                                    displayName = p.displayName,
+                                    phonesJson = api.json.encodeToString(p.phones),
+                                    emailsJson = api.json.encodeToString(p.emails),
+                                    organization = p.organization,
                                     note = p.note,
-                                    isUnread = p.isUnread,
-                                    followUp = p.followUp,
-                                    pinned = p.pinned,
-                                    updatedAt = p.updatedAt,
                                     originDeviceId = item.originDeviceId,
+                                    deleted = item.deleted,
+                                    updatedAt = p.updatedAt,
                                 )
                             )
                         }
@@ -305,7 +272,7 @@ class SyncRepository(
         }
     }
 
-    // ---- Devices ----
+    suspend fun refreshVaultStats(): VaultStatsResponse = api.vaultStats()
 
     suspend fun refreshDevices() = withContext(Dispatchers.IO) {
         val res = api.listDevices()
@@ -327,110 +294,5 @@ class SyncRepository(
     suspend fun revokeDevice(deviceId: String) {
         api.revokeDevice(deviceId)
         refreshDevices()
-    }
-
-    // ---- Remote Commands (E2EE) ----
-
-    suspend fun sendRemoteCommand(
-        targetDeviceId: String,
-        commandType: String,
-        targetNumber: String = "",
-        messageBody: String = "",
-    ): RemoteCommandEntity = withContext(Dispatchers.IO) {
-        val amk = vault.amkBytes ?: error("Missing AMK")
-        val accountId = vault.accountId ?: error("Not signed in")
-        val commandId = "cmd_${UUID.randomUUID().toString().replace("-", "")}"
-        val payloadJson = api.json.encodeToString(CommandPayload(targetNumber, messageBody))
-        val envelope = E2eeCrypto.encryptCommandPayload(
-            amk = amk,
-            accountId = accountId,
-            commandId = commandId,
-            commandType = commandType,
-            jsonUtf8 = payloadJson,
-            keyVersion = vault.keyVersion,
-        )
-        val dto = api.createCommand(
-            CreateCommandRequest(
-                commandId = commandId,
-                targetDeviceId = targetDeviceId,
-                commandType = commandType,
-                envelope = envelope,
-                expiresAt = System.currentTimeMillis() + 5 * 60_000L,
-            )
-        )
-        val entity = decryptCommandDto(dto)
-        db.remoteCommandDao().upsert(entity)
-        entity
-    }
-
-    suspend fun refreshCommands() = withContext(Dispatchers.IO) {
-        val res = api.listCommands(scope = "all")
-        val entities = res.commands.map { decryptCommandDto(it) }
-        db.remoteCommandDao().upsertAll(entities)
-    }
-
-    suspend fun ingestRemoteCommand(dto: RemoteCommandDto): RemoteCommandEntity =
-        withContext(Dispatchers.IO) {
-            val entity = decryptCommandDto(dto)
-            db.remoteCommandDao().upsert(entity)
-            entity
-        }
-
-    suspend fun acknowledgeCommand(
-        commandId: String,
-        status: String,
-        ok: Boolean,
-        message: String,
-    ) = withContext(Dispatchers.IO) {
-        val amk = vault.amkBytes ?: return@withContext
-        val accountId = vault.accountId ?: return@withContext
-        val resultJson = api.json.encodeToString(CommandResultPayload(ok = ok, message = message))
-        val resEnv = E2eeCrypto.encryptCommandResult(
-            amk = amk,
-            accountId = accountId,
-            commandId = commandId,
-            jsonUtf8 = resultJson,
-            keyVersion = vault.keyVersion,
-        )
-        val updated = api.ackCommand(commandId, AckCommandRequest(status = status, resultEnvelope = resEnv))
-        db.remoteCommandDao().upsert(decryptCommandDto(updated))
-    }
-
-    private fun decryptCommandDto(dto: RemoteCommandDto): RemoteCommandEntity {
-        val amk = vault.amkBytes
-        val accountId = vault.accountId
-        var targetNumber = ""
-        var messageBody = ""
-        var resultMessage: String? = null
-        if (amk != null && accountId != null) {
-            runCatching {
-                val plain = E2eeCrypto.decryptCommandPayload(
-                    amk, accountId, dto.commandId, dto.commandType, dto.envelope
-                )
-                val p = api.json.decodeFromString<CommandPayload>(plain)
-                targetNumber = p.targetNumber
-                messageBody = p.messageBody
-            }
-            dto.resultEnvelope?.let { rEnv ->
-                runCatching {
-                    val plain = E2eeCrypto.decryptCommandResult(amk, accountId, dto.commandId, rEnv)
-                    val r = api.json.decodeFromString<CommandResultPayload>(plain)
-                    resultMessage = r.message
-                }
-            }
-        }
-        return RemoteCommandEntity(
-            commandId = dto.commandId,
-            sourceDeviceId = dto.sourceDeviceId,
-            targetDeviceId = dto.targetDeviceId,
-            commandType = dto.commandType,
-            status = dto.status,
-            targetNumber = targetNumber,
-            messageBody = messageBody,
-            resultMessage = resultMessage,
-            createdAt = dto.createdAt,
-            updatedAt = dto.updatedAt,
-            expiresAt = dto.expiresAt,
-        )
     }
 }

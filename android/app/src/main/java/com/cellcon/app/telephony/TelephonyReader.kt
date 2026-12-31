@@ -43,6 +43,7 @@ class TelephonyReader(private val context: Context) {
             )
             val selection = "${Telephony.Sms.DATE} > ?"
             val selectionArgs = arrayOf(sinceMs.toString())
+            // Verify limit is applied properly in query (SQLite on Android handles LIMIT inside sortOrder)
             val sortOrder = "${Telephony.Sms.DATE} ASC LIMIT $limit"
 
             val contactCache = mutableMapOf<String, String?>()

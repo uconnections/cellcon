@@ -4,16 +4,20 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.telephony.TelephonyManager
+import com.cellcon.app.CellConApp
 import com.cellcon.app.sync.SyncScheduler
 
 /**
- * Triggers a call log delta read + E2EE sync when a call finishes (PHONE_STATE -> IDLE).
+ * Triggers a debounced read-only backup when a phone call ends (PHONE_STATE -> IDLE).
  */
 class CallStateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
-        val state = intent.getStringExtra(TelephonyManager.EXTRA_STATE)
-        if (state == TelephonyManager.EXTRA_STATE_IDLE) {
+        if (intent.getStringExtra(TelephonyManager.EXTRA_STATE) == TelephonyManager.EXTRA_STATE_IDLE) {
+            val app = context.applicationContext as? CellConApp
+            if (app != null && app.container.vault.isSignedIn) {
+                app.container.backupMonitor.scheduleDebouncedSync(debounceMs = 6_000L)
+            }
             SyncScheduler.enqueueImmediate(context)
         }
     }
